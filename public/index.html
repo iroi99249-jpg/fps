@@ -266,7 +266,9 @@ input{font-family:inherit}
 #labels{position:fixed;inset:0;z-index:15;pointer-events:none;overflow:hidden}
 .plabel{position:absolute;transform:translate(-50%,-100%);text-align:center;width:110px;margin-left:-55px}
 .plabel .pn{font-size:13px;font-weight:900;text-shadow:0 1px 5px rgba(0,0,0,.95),0 0 2px #000;white-space:nowrap}
-.plabel.ally .pn{color:#9FD8FF}.plabel.enemy .pn{color:#FFB3B5}
+.plabel.ally .pn{color:#9FD8FF}
+.plabel.enemy{width:84px;margin-left:-42px}
+.plabel.enemy .pn{display:none}
 .plabel .php{height:6px;background:rgba(0,0,0,.65);border:1px solid rgba(255,255,255,.4);margin-top:3px}
 .plabel .php i{display:block;height:100%;background:var(--good)}
 .plabel.enemy .php i{background:var(--red)}
@@ -1212,6 +1214,7 @@ window.addEventListener('resize',function(){
 
 /* ================= Three.js 基盤 ================= */
 var renderer=null,scene=null,camera=null,mapGroup=null,viewmodel=null,viewmodelType=null,viewmodelSlot=null;
+var currentMapObstacles=[];
 var models={},projectileMeshes={},labels={};
 var tracers=[],flashes=[],bursts=[],rings=[];
 var sunLight=null,particleSystem=null,particles=[];
@@ -1279,6 +1282,7 @@ function buildFallbackMap(){
 }
 function buildMap(m){
   if(!scene||!m)return;
+  currentMapObstacles=m.obstacles||[];
   disposeGroup(mapGroup);
   mapGroup=new THREE.Group();
   var W=m.width||44,D=m.depth||44;
@@ -1841,6 +1845,16 @@ function setupPointer(){
 /* タッチ */
 function setupTouch(){
   var base=$('stickBase'),knob=$('stickKnob'),stickId=null;
+  function findTouch(list,id){
+    for(var i=0;i<list.length;i++)if(list[i].identifier===id)return list[i];
+    return null;
+  }
+  /* 視点移動: 射撃ボタンのドラッグと視点エリアのドラッグで共用 */
+  function applyLook(dx,dy){
+    var sens=S.scoped?0.0022:0.0042;
+    S.yaw-=dx*sens;
+    S.pitch=clamp(S.pitch-dy*sens,-1.45,1.45);
+  }
   function stickMove(t){
     var r=base.getBoundingClientRect();
     var cx=r.left+r.width/2,cy=r.top+r.height/2;
@@ -1853,54 +1867,70 @@ function setupTouch(){
   }
   base.addEventListener('touchstart',function(e){
     e.preventDefault();audioInit();
+    if(stickId!==null)return;
     var t=e.changedTouches[0];stickId=t.identifier;stickMove(t);
   },{passive:false});
   base.addEventListener('touchmove',function(e){
     e.preventDefault();
-    for(var i=0;i<e.changedTouches.length;i++)
-      if(e.changedTouches[i].identifier===stickId)stickMove(e.changedTouches[i]);
+    var t=findTouch(e.changedTouches,stickId);
+    if(t)stickMove(t);
   },{passive:false});
   function stickEnd(e){
-    for(var i=0;i<e.changedTouches.length;i++){
-      if(e.changedTouches[i].identifier===stickId){
-        stickId=null;S.joy={x:0,y:0,active:false};
-        knob.style.transform='translate(-50%,-50%)';
-      }
-    }
+    if(!findTouch(e.changedTouches,stickId))return;
+    stickId=null;S.joy={x:0,y:0,active:false};
+    knob.style.transform='translate(-50%,-50%)';
   }
   base.addEventListener('touchend',stickEnd);
   base.addEventListener('touchcancel',stickEnd);
 
-  var look=$('lookArea'),lookId=null,lastX=0,lastY=0;
+  var look=$('lookArea'),lookId=null,lookLastX=0,lookLastY=0;
   look.addEventListener('touchstart',function(e){
+    e.preventDefault();
+    if(lookId!==null)return;
     var t=e.changedTouches[0];
-    if(lookId===null){lookId=t.identifier;lastX=t.clientX;lastY=t.clientY}
-  },{passive:true});
+    lookId=t.identifier;lookLastX=t.clientX;lookLastY=t.clientY;
+  },{passive:false});
   look.addEventListener('touchmove',function(e){
     e.preventDefault();
-    for(var i=0;i<e.changedTouches.length;i++){
-      var t=e.changedTouches[i];
-      if(t.identifier!==lookId)continue;
-      var sens=S.scoped?0.0022:0.0042;
-      S.yaw-=(t.clientX-lastX)*sens;
-      S.pitch=clamp(S.pitch-(t.clientY-lastY)*sens,-1.45,1.45);
-      lastX=t.clientX;lastY=t.clientY;
-    }
+    var t=findTouch(e.changedTouches,lookId);
+    if(!t)return;
+    applyLook(t.clientX-lookLastX,t.clientY-lookLastY);
+    lookLastX=t.clientX;lookLastY=t.clientY;
   },{passive:false});
   function lookEnd(e){
-    for(var i=0;i<e.changedTouches.length;i++)
-      if(e.changedTouches[i].identifier===lookId)lookId=null;
+    if(findTouch(e.changedTouches,lookId))lookId=null;
   }
   look.addEventListener('touchend',lookEnd);
   look.addEventListener('touchcancel',lookEnd);
 
-  function bindBtn(id,down,up){
-    var el=$(id);
-    el.addEventListener('touchstart',function(e){e.preventDefault();e.stopPropagation();audioInit();down()},{passive:false});
-    el.addEventListener('touchend',function(e){e.preventDefault();e.stopPropagation();if(up)up()},{passive:false});
-    el.addEventListener('touchcancel',function(){if(up)up()});
+  /* ボタンごとにタッチIDを分離する。onMoveがあれば押したままのドラッグ量を渡す */
+  function bindBtn(id,down,up,onMove){
+    var el=$(id),activeId=null,lastX=0,lastY=0;
+    el.addEventListener('touchstart',function(e){
+      e.preventDefault();e.stopPropagation();audioInit();
+      if(activeId!==null)return;
+      var t=e.changedTouches[0];
+      activeId=t.identifier;lastX=t.clientX;lastY=t.clientY;
+      down();
+    },{passive:false});
+    el.addEventListener('touchmove',function(e){
+      e.preventDefault();e.stopPropagation();
+      var t=findTouch(e.changedTouches,activeId);
+      if(!t)return;
+      if(onMove)onMove(t.clientX-lastX,t.clientY-lastY);
+      lastX=t.clientX;lastY=t.clientY;
+    },{passive:false});
+    function end(e){
+      e.preventDefault();e.stopPropagation();
+      if(!findTouch(e.changedTouches,activeId))return;
+      activeId=null;
+      if(up)up();
+    }
+    el.addEventListener('touchend',end,{passive:false});
+    el.addEventListener('touchcancel',end,{passive:false});
   }
-  bindBtn('btnFire',firePress,fireRelease);
+  /* 射撃ボタンを押したままドラッグで視点移動できる */
+  bindBtn('btnFire',firePress,fireRelease,applyLook);
   bindBtn('btnJump',function(){S.jumpQueued=true;sfx('jump')});
   bindBtn('btnSlide',function(){S.crouchTouch=true},function(){S.crouchTouch=false});
   bindBtn('btnReload',doReload);
@@ -2077,12 +2107,60 @@ function animate(){
   renderer.render(scene,camera);
 }
 var labelVec=null;
+/* 線分が障害物AABB(中心x,z/底面y/サイズw,h,d)と交わるか */
+function segmentHitsBox(ax,ay,az,bx,by,bz,o){
+  var eps=0.03;
+  var minX=o.x-o.w/2+eps,maxX=o.x+o.w/2-eps;
+  var minY=(o.y||0)+eps,maxY=(o.y||0)+o.h-eps;
+  var minZ=o.z-o.d/2+eps,maxZ=o.z+o.d/2-eps;
+  /* カメラが障害物の中(TPSで壁にめり込んだ等)ならその障害物は無視 */
+  if(ax>minX&&ax<maxX&&ay>minY&&ay<maxY&&az>minZ&&az<maxZ)return false;
+  var dx=bx-ax,dy=by-ay,dz=bz-az;
+  var tmin=0,tmax=1;
+  var axes=[[ax,dx,minX,maxX],[ay,dy,minY,maxY],[az,dz,minZ,maxZ]];
+  for(var i=0;i<3;i++){
+    var origin=axes[i][0],dir=axes[i][1],lo=axes[i][2],hi=axes[i][3];
+    if(Math.abs(dir)<1e-9){
+      if(origin<lo||origin>hi)return false;
+    }else{
+      var t1=(lo-origin)/dir,t2=(hi-origin)/dir;
+      if(t1>t2){var tmp=t1;t1=t2;t2=tmp}
+      if(t1>tmin)tmin=t1;
+      if(t2<tmax)tmax=t2;
+      if(tmin>tmax)return false;
+    }
+  }
+  /* 敵のすぐ手前/カメラ直近の交差は遮蔽とみなさない */
+  return tmax>0.02&&tmin<0.98;
+}
+/* 敵の体(頭・胸・腰のいずれか)へ視線が通っているか。約80ms間引きで判定 */
+function enemyHpVisible(m){
+  var now=performance.now();
+  if(m.enemyVisibleAt&&now-m.enemyVisibleAt<80)return !!m.enemyVisible;
+  m.enemyVisibleAt=now;
+  var scale=(m.body&&m.body.scale.y)||1;
+  var heights=[1.55,1.05,0.55];
+  m.enemyVisible=false;
+  for(var i=0;i<heights.length&&!m.enemyVisible;i++){
+    var ty=m.pos.y+heights[i]*scale;
+    var blocked=false;
+    for(var j=0;j<currentMapObstacles.length;j++){
+      if(segmentHitsBox(camera.position.x,camera.position.y,camera.position.z,
+          m.pos.x,ty,m.pos.z,currentMapObstacles[j])){blocked=true;break}
+    }
+    if(!blocked)m.enemyVisible=true;
+  }
+  return m.enemyVisible;
+}
 function updateLabels(me,inMatch){
   if(!camera)return;
   if(!labelVec)labelVec=new THREE.Vector3();
   Object.keys(labels).forEach(function(id){
     var el=labels[id],m=models[id],p=m&&m.target;
     if(!p||!inMatch||!p.alive||id===S.playerId){el.style.display='none';return}
+    var ally=!!(me&&p.team===me.team);
+    /* 敵は壁越しにHPバーを出さない(名前は常に出さない) */
+    if(!ally&&!enemyHpVisible(m)){el.style.display='none';return}
     labelVec.set(m.pos.x,m.pos.y+2.45,m.pos.z);
     var dist=camera.position.distanceTo(labelVec);
     labelVec.project(camera);
@@ -2092,9 +2170,10 @@ function updateLabels(me,inMatch){
     el.style.display='block';
     el.style.left=((labelVec.x*0.5+0.5)*window.innerWidth)+'px';
     el.style.top=((-labelVec.y*0.5+0.5)*window.innerHeight)+'px';
-    el.className='plabel '+(me&&p.team===me.team?'ally':'enemy');
+    el.className='plabel '+(ally?'ally':'enemy');
     var nameEl=el.querySelector('.pn');
-    if(nameEl.textContent!==p.name)nameEl.textContent=p.name;
+    var labelName=ally?p.name:'';
+    if(nameEl.textContent!==labelName)nameEl.textContent=labelName;
     var hpEl=el.querySelector('.php i');
     hpEl.style.width=clamp(p.hp||0,0,100)+'%';
     el.style.opacity=dist>70?'0.35':'1';

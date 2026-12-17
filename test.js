@@ -246,6 +246,33 @@ async function main() {
         try { new Function(code); } catch (e) { syntaxOk = false; syntaxErr = e.message; }
       }
       check('index.html インラインJS構文 (' + scripts.length + '本)', syntaxOk, syntaxErr);
+
+      // 敵ラベル: 名前は出さず、HPバーは壁越しで隠す遮蔽判定があること
+      check('敵の名前ラベルは非表示', html.includes('.plabel.enemy .pn{display:none}') &&
+        html.includes("var labelName=ally?p.name:''"));
+      const segStart = html.indexOf('function segmentHitsBox');
+      const segEnd = html.indexOf('function enemyHpVisible');
+      let segOk = false, segErr = '';
+      try {
+        const segmentHitsBox = new Function(
+          html.slice(segStart, segEnd) + '; return segmentHitsBox;')();
+        const wall = { x: 0, y: 0, z: 0, w: 6, h: 3, d: 1 };
+        segOk =
+          segmentHitsBox(0, 1.6, 8, 0, 1.5, -8, wall) === true &&   // 壁越しは遮蔽
+          segmentHitsBox(8, 1.6, 8, 8, 1.5, -8, wall) === false &&  // 壁の横は見える
+          segmentHitsBox(0, 4.5, 8, 0, 4.4, -8, wall) === false &&  // 壁の上は見える
+          segmentHitsBox(0, 1.6, 0, 0, 1.5, -8, wall) === false;   // カメラが壁内なら無視
+      } catch (e) { segErr = e.message; }
+      check('遮蔽判定 segmentHitsBox (壁越し/横/上/壁内)', segOk, segErr);
+      check('敵HPは視線が通るときだけ表示', html.includes('if(!ally&&!enemyHpVisible(m))'));
+
+      // モバイル: 射撃ボタンのドラッグで視点移動、タッチID分離
+      check('射撃ボタンドラッグで視点移動',
+        html.includes("bindBtn('btnFire',firePress,fireRelease,applyLook)"));
+      check('タッチIDごとに操作分離 (スティック/視点/ボタン)',
+        html.includes('findTouch(e.changedTouches,stickId)') &&
+        html.includes('findTouch(e.changedTouches,lookId)') &&
+        html.includes('findTouch(e.changedTouches,activeId)'));
     } else {
       console.log('  SKIP index.html 構文チェック (未作成)');
     }
