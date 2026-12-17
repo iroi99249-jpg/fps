@@ -1,0 +1,14 @@
+{
+  "description": "FPS — Web FPS (1v1/2v2/3v3、先取5ラウンド、CPU補完)",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "server.js",
+  "name": "fps",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "version": "0.1.0"
+}
